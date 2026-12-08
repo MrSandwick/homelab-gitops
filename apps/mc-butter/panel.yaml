@@ -1,0 +1,98 @@
+# MC Butter, in the same namespace as the server so it can mount the same volume.
+# Replace <GITHUB_USER>, <TAG> before applying (see README).
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: mc-butter, namespace: minecraft}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: mc-butter, namespace: minecraft}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [minecraft]
+    verbs: [get, patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: mc-butter, namespace: minecraft}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mc-butter}
+subjects:
+  - {kind: ServiceAccount, name: mc-butter, namespace: minecraft}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mc-butter, namespace: minecraft}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: mc-butter}
+  template:
+    metadata:
+      labels: {app: mc-butter}
+    spec:
+      serviceAccountName: mc-butter
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000      # same IDs as the Minecraft server
+        runAsGroup: 3000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: panel
+          image: ghcr.io/mrsandwick/mc-butter:b006906223172ed79775ec8c0a48c38cc0f0769a
+          ports: [{containerPort: 8000}]
+          env:
+            - name: PANEL_PASSWORD
+              valueFrom: {secretKeyRef: {name: mc-butter, key: password}}
+            - name: PANEL_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: mc-butter, key: secret-key}}
+            - name: RCON_PASSWORD
+              valueFrom: {secretKeyRef: {name: minecraft-rcon, key: rcon-password}}
+            - name: COOKIE_SECURE
+              value: "true"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8000}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: minecraft-datadir}
+        - name: tmp
+          emptyDir: {sizeLimit: 500Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: mc-butter, namespace: minecraft}
+spec:
+  type: ClusterIP
+  selector: {app: mc-butter}
+  ports: [{port: 8000, targetPort: 8000}]
+---
+# Lets only the panel reach RCON on the server pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-panel-rcon, namespace: minecraft}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: minecraft}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: mc-butter}
+      ports: [{port: 25575, protocol: TCP}]
