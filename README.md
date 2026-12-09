@@ -38,3 +38,7 @@ Platform components are installed and upgraded with Helm, using the values in `p
 Secrets are created directly in the cluster and are not stored here.
 
 This is a personal setup. Addresses, names and storage assume my hardware, so borrow ideas rather than applying it as it is.
+
+## License
+
+[MIT](LICENSE)
