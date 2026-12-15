@@ -1,0 +1,4 @@
+apiVersion: v2
+name: mc-butter
+description: MC Butter admin panel and public guest page. Servers are listed in values.yaml.
+version: 0.1.0

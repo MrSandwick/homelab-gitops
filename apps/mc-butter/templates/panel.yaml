@@ -1,0 +1,231 @@
+{{- if not .Values.servers }}{{ fail "values.yaml: list at least one server" }}{{ end }}
+{{- $servers := list }}
+{{- range .Values.servers }}
+{{- if not (contains "minecraft" (.name | default "")) }}{{ fail "values.yaml: every server name must contain \"minecraft\"" }}{{ end }}
+{{- $servers = append $servers (dict
+      "name" .name
+      "label" (required "every server needs a label" .label)
+      "type" (required "every server needs a type" .type)
+      "address" (required "every server needs an address" .address)
+      "data_dir" (printf "/servers/%s" .name)
+      "rcon_host" (printf "%s-rcon" .name)
+      "rcon_port" 25575
+      "deployment" .name
+      "pod_selector" (printf "app=%s" .name)
+      "service" (dict "host" .name "port" 25565)
+      "hidden_mods" (.hiddenMods | default list)
+      "show_player_names" (.showPlayerNames | default false)) }}
+{{- end }}
+{{- $serversJson := dict "servers" $servers | toPrettyJson }}
+# MC Butter, in the same namespace as the servers so it can mount their volumes.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: mc-butter, namespace: minecraft}
+---
+# The servers, read by the panel and the guest page when they start. No secrets here.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: mc-butter-servers, namespace: minecraft}
+data:
+  servers.json: |
+{{ $serversJson | indent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: mc-butter, namespace: minecraft}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames:
+      {{- range .Values.servers }}
+      - {{ .name }}
+      {{- end }}
+    verbs: [get, patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: mc-butter, namespace: minecraft}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mc-butter}
+subjects:
+  - {kind: ServiceAccount, name: mc-butter, namespace: minecraft}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mc-butter, namespace: minecraft}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: mc-butter}
+  template:
+    metadata:
+      labels: {app: mc-butter}
+      annotations:
+        checksum/servers: {{ $serversJson | sha256sum }}   # restart when the list changes
+    spec:
+      serviceAccountName: mc-butter
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000      # same IDs as the Minecraft server
+        runAsGroup: 3000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: panel
+          image: {{ .Values.image }}
+          ports: [{containerPort: 8000}]
+          env:
+            - name: PANEL_PASSWORD
+              valueFrom: {secretKeyRef: {name: mc-butter, key: password}}
+            - name: PANEL_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: mc-butter, key: secret-key}}
+            # RCON passwords are read from each server's own server.properties.
+            - name: SERVERS_FILE
+              value: /etc/mc-butter/servers.json
+            - name: COOKIE_SECURE
+              value: "true"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8000}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            {{- range .Values.servers }}
+            - {name: data-{{ .name }}, mountPath: /servers/{{ .name }}}
+            {{- end }}
+            - {name: servers, mountPath: /etc/mc-butter, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        {{- range .Values.servers }}
+        - name: data-{{ .name }}
+          persistentVolumeClaim: {claimName: {{ .name }}-datadir}
+        {{- end }}
+        - name: servers
+          configMap: {name: mc-butter-servers}
+        - name: tmp
+          emptyDir: {sizeLimit: 500Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: mc-butter, namespace: minecraft}
+spec:
+  type: ClusterIP
+  selector: {app: mc-butter}
+  ports: [{port: 8000, targetPort: 8000}]
+---
+# Lets only the panel reach RCON on the server pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-panel-rcon, namespace: minecraft}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: minecraft}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: mc-butter}
+      ports: [{port: 25575, protocol: TCP}]
+---
+# The public page: same image, no login, no secrets, no Kubernetes access.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mc-butter-guest, namespace: minecraft}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: mc-butter-guest}
+  template:
+    metadata:
+      labels: {app: mc-butter-guest}
+      annotations:
+        checksum/servers: {{ $serversJson | sha256sum }}   # restart when the list changes
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 3000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: guest
+          image: {{ .Values.image }}
+          ports: [{containerPort: 8000}]
+          env:
+            - name: GUEST_ONLY
+              value: "true"
+            - name: SERVERS_FILE
+              value: /etc/mc-butter/servers.json
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8000}
+          resources:
+            requests: {cpu: 20m, memory: 96Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            # Only the mods folder of Fabric servers: no world, no server.properties, no passwords.
+            {{- range .Values.servers }}
+            {{- if eq .type "fabric" }}
+            - {name: data-{{ .name }}, mountPath: /servers/{{ .name }}/mods, subPath: mods, readOnly: true}
+            {{- end }}
+            {{- end }}
+            - {name: servers, mountPath: /etc/mc-butter, readOnly: true}
+      volumes:
+        {{- range .Values.servers }}
+        {{- if eq .type "fabric" }}
+        - name: data-{{ .name }}
+          persistentVolumeClaim: {claimName: {{ .name }}-datadir}
+        {{- end }}
+        {{- end }}
+        - name: servers
+          configMap: {name: mc-butter-servers}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: mc-butter-guest, namespace: minecraft}
+spec:
+  type: ClusterIP
+  selector: {app: mc-butter-guest}
+  ports: [{port: 8000, targetPort: 8000}]
+---
+# The status ping. allow-game-port uses ipBlock, which in Cilium does not match pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-butter-status-ping, namespace: minecraft}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: minecraft}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - {key: app, operator: In, values: [mc-butter, mc-butter-guest]}
+      ports: [{port: 25565, protocol: TCP}]
+---
+# Lets the tunnel reach the public page, and nothing else reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-cloudflared-guest, namespace: minecraft}
+spec:
+  podSelector: {matchLabels: {app: mc-butter-guest}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cloudflared}}
+          podSelector: {matchLabels: {app: cloudflared}}
+      ports: [{port: 8000, protocol: TCP}]

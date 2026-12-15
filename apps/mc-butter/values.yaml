@@ -1,0 +1,21 @@
+# To add a server: install its Helm release in this namespace (see platform/minecraft/),
+# then add an entry here. Argo CD does the rest and the pods restart by themselves.
+# Install the release first: the panel cannot start before the volume exists.
+#
+# name is the Helm release name. It must contain "minecraft"; the Deployment, Services,
+# volume and pod label are all derived from it.
+#
+#  - name: minecraft-fabric
+#    label: Modded (Fabric)
+#    type: fabric              # paper, fabric or vanilla; mods are listed for fabric
+#    address: mc.bturatov.me:25566
+#    hiddenMods: [easyauth]    # optional
+#    showPlayerNames: false    # optional
+servers:
+  - name: minecraft
+    label: Survival (Paper)
+    type: paper
+    address: mc.bturatov.me
+
+# The mc-butter deploy job rewrites this line.
+image: ghcr.io/mrsandwick/mc-butter:16f21f59043a5fe90ccca8cdb9a5910b9cd2139f
