@@ -4,13 +4,50 @@ apiVersion: v1
 kind: ServiceAccount
 metadata: {name: mc-butter, namespace: minecraft}
 ---
+# The servers, read by the panel and the guest page when they start. No secrets here.
+# After a change: kubectl -n minecraft rollout restart deploy/mc-butter deploy/mc-butter-guest
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: mc-butter-servers, namespace: minecraft}
+data:
+  servers.json: |
+    {
+      "servers": [
+        {
+          "name": "minecraft",
+          "label": "Survival (Paper)",
+          "type": "paper",
+          "address": "mc.bturatov.me",
+          "data_dir": "/data",
+          "rcon_host": "minecraft-rcon",
+          "rcon_port": 25575,
+          "deployment": "minecraft",
+          "pod_selector": "app=minecraft",
+          "service": {"host": "minecraft", "port": 25565}
+        },
+        {
+          "name": "minecraft-fabric",
+          "label": "Modded (Fabric)",
+          "type": "fabric",
+          "address": "mc.bturatov.me:25566",
+          "data_dir": "/data-fabric",
+          "rcon_host": "minecraft-fabric-rcon",
+          "rcon_port": 25575,
+          "deployment": "minecraft-fabric",
+          "pod_selector": "app=minecraft-fabric",
+          "service": {"host": "minecraft-fabric", "port": 25565},
+          "hidden_mods": ["easyauth"]
+        }
+      ]
+    }
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: mc-butter, namespace: minecraft}
 rules:
   - apiGroups: [apps]
     resources: [deployments]
-    resourceNames: [minecraft]
+    resourceNames: [minecraft, minecraft-fabric]
     verbs: [get, patch]
   - apiGroups: [""]
     resources: [pods]
@@ -53,8 +90,9 @@ spec:
               valueFrom: {secretKeyRef: {name: mc-butter, key: password}}
             - name: PANEL_SECRET_KEY
               valueFrom: {secretKeyRef: {name: mc-butter, key: secret-key}}
-            - name: RCON_PASSWORD
-              valueFrom: {secretKeyRef: {name: minecraft-rcon, key: rcon-password}}
+            # RCON passwords are read from each server's own server.properties.
+            - name: SERVERS_FILE
+              value: /etc/mc-butter/servers.json
             - name: COOKIE_SECURE
               value: "true"
           securityContext:
@@ -68,10 +106,16 @@ spec:
             limits: {memory: 256Mi}
           volumeMounts:
             - {name: data, mountPath: /data}
+            - {name: data-fabric, mountPath: /data-fabric}
+            - {name: servers, mountPath: /etc/mc-butter, readOnly: true}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: data
           persistentVolumeClaim: {claimName: minecraft-datadir}
+        - name: data-fabric
+          persistentVolumeClaim: {claimName: minecraft-fabric-datadir}
+        - name: servers
+          configMap: {name: mc-butter-servers}
         - name: tmp
           emptyDir: {sizeLimit: 500Mi}
 ---
@@ -96,3 +140,87 @@ spec:
         - podSelector:
             matchLabels: {app: mc-butter}
       ports: [{port: 25575, protocol: TCP}]
+---
+# The public page: same image, no login, no secrets, no Kubernetes access.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mc-butter-guest, namespace: minecraft}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: mc-butter-guest}
+  template:
+    metadata:
+      labels: {app: mc-butter-guest}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 3000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: guest
+          image: ghcr.io/mrsandwick/mc-butter:1983bfd22e8069a670f1372616216dd217bcaf40
+          ports: [{containerPort: 8000}]
+          env:
+            - name: GUEST_ONLY
+              value: "true"
+            - name: SERVERS_FILE
+              value: /etc/mc-butter/servers.json
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8000}
+          resources:
+            requests: {cpu: 20m, memory: 96Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            # Only the Fabric mods folder: no world, no server.properties, no passwords.
+            - {name: data-fabric, mountPath: /data-fabric/mods, subPath: mods, readOnly: true}
+            - {name: servers, mountPath: /etc/mc-butter, readOnly: true}
+      volumes:
+        - name: data-fabric
+          persistentVolumeClaim: {claimName: minecraft-fabric-datadir}
+        - name: servers
+          configMap: {name: mc-butter-servers}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: mc-butter-guest, namespace: minecraft}
+spec:
+  type: ClusterIP
+  selector: {app: mc-butter-guest}
+  ports: [{port: 8000, targetPort: 8000}]
+---
+# The status ping. allow-game-port uses ipBlock, which in Cilium does not match pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-butter-status-ping, namespace: minecraft}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: minecraft}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - {key: app, operator: In, values: [mc-butter, mc-butter-guest]}
+      ports: [{port: 25565, protocol: TCP}]
+---
+# Lets the tunnel reach the public page, and nothing else reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-cloudflared-guest, namespace: minecraft}
+spec:
+  podSelector: {matchLabels: {app: mc-butter-guest}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cloudflared}}
+          podSelector: {matchLabels: {app: cloudflared}}
+      ports: [{port: 8000, protocol: TCP}]
