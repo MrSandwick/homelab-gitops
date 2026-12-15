@@ -29,3 +29,50 @@ spec:
       ports:
         - port: 25565
           protocol: TCP
+---
+# Outbound traffic of the server pods (both releases carry this label): cluster DNS and
+# HTTPS to public addresses, nothing else. A compromised plugin or mod cannot reach the
+# home network, other pods, the nodes or the Kubernetes API. Replies to players are part
+# of the inbound connection and need no rule. The panel pods are not selected.
+# In Cilium an ipBlock never matches pods or nodes, so the cluster needs its own rule (DNS).
+# IPv4 only: with a policy in place, no IPv6 destination is allowed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-server-egress
+  namespace: minecraft
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: minecraft
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Downloads at start: server jar, plugins and mods.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8          # services (10.96.0.0/12) and pods (10.245.0.0/16)
+              - 100.64.0.0/10       # carrier-grade NAT
+              - 127.0.0.0/8
+              - 169.254.0.0/16      # link-local
+              - 172.16.0.0/12
+              - 192.168.0.0/16      # home network, nodes, MetalLB addresses
+              - 224.0.0.0/4         # multicast
+              - 240.0.0.0/4         # reserved
+      ports:
+        - port: 443
+          protocol: TCP
