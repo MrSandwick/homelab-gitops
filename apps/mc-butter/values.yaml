@@ -18,4 +18,4 @@ servers:
     address: mc.bturatov.me
 
 # The mc-butter deploy job rewrites this line.
-image: ghcr.io/mrsandwick/mc-butter:1983bfd22e8069a670f1372616216dd217bcaf40
+image: ghcr.io/mrsandwick/mc-butter:16f21f59043a5fe90ccca8cdb9a5910b9cd2139f
