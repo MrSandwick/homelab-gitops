@@ -33,7 +33,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: api
-          image: ghcr.io/mrsandwick/render-resume-api:6255a2cd9c27118794ddc4ee0cafdf372ead06ad
+          image: ghcr.io/mrsandwick/render-resume-api:b9499e6b8254b1a9168cae9c471aa9360ff41a98
           ports:
             - containerPort: 5050
           envFrom:
