@@ -31,7 +31,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: web
-          image: ghcr.io/mrsandwick/render-resume-web:db337a47aa8cbbf160b1768cb6c4b333878c724b
+          image: ghcr.io/mrsandwick/render-resume-web:f1d9cd46e38919cb7c5f87265baa592330014c48
           ports:
             - containerPort: 8080
           securityContext:
